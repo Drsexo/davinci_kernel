@@ -1,152 +1,601 @@
 #!/bin/bash
 
-# Default exports
-export DROIDSPACES_XT_QTAGUID="https://github.com/ravindu644/Droidspaces-OSS/raw/refs/heads/main/Documentation/resources/kernel-patches/non-GKI/01.fix_kernel_panic_in_xt_qtaguid.patch"
-export DROIDSPACES_CGROUP="https://github.com/ravindu644/Droidspaces-OSS/raw/refs/heads/main/Documentation/resources/kernel-patches/non-GKI/02.fix_restore%20cgroup%20file%20prefix%20handling%20.patch"
+# Droidspaces integration for davinci (sm6150, 4.14 non-GKI).
+# The upstream GKI/5.4+ paths do not apply to this tree and are dropped.
 
-echo "-- Setting up Droidspaces..."
+DROIDSPACES_BACKPORTS="${DROIDSPACES_BACKPORTS:-true}"
+DROIDSPACES_BACKPORTS_REF="${DROIDSPACES_BACKPORTS_REF:-main}"
+DROIDSPACES_OSS_REF="${DROIDSPACES_OSS_REF:-main}"
 
-# Apply patches for 4.14 kernels
-echo "-- Droidspaces: Kernel is 4.14, applying patches..."
+DS_OSS_PATCHES="${DROIDSPACES_OSS_PATCHES:-https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/${DROIDSPACES_OSS_REF}/Documentation/resources/kernel-patches}"
+DS_BACKPORTS_RAW="${DROIDSPACES_BACKPORTS_RAW:-https://raw.githubusercontent.com/Droidspaces/droidspaces-backports/${DROIDSPACES_BACKPORTS_REF}}"
+export DROIDSPACES_XT_QTAGUID="${DROIDSPACES_XT_QTAGUID:-$DS_OSS_PATCHES/non-GKI/01.fix_kernel_panic_in_xt_qtaguid.patch}"
+export DROIDSPACES_CGROUP="${DROIDSPACES_CGROUP:-$DS_OSS_PATCHES/non-GKI/02.fix_restore%20cgroup%20file%20prefix%20handling%20.patch}"
+DS_START_DIR="$PWD"
+DS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/droidspaces.XXXXXX")" || { echo "-- Fatal: Droidspaces could not create a temporary directory"; exit 1; }
+DS_BACKPORT_CACHE="$DS_TMP/backports"
+DS_PATCH_APPLIED=0
+DS_PATCH_SKIPPED=0
+DS_PATCH_FAILED=0
+DS_PATCH_SEQ=0
 
-# Check if kernel has xt_qtaguid
-if [[ ! -f "net/netfilter/xt_qtaguid.c" ]]; then
-    echo "-- Droidspaces: xt_qtaguid module not found in kernel source."
-    XT_QTAGUID_CHECK="false"
-else
-    XT_QTAGUID_CHECK="true"
+ds_log() { echo "-- Droidspaces: $*"; }
+ds_warn() { echo "-- Droidspaces: WARNING: $*"; }
+ds_err() { echo "-- Droidspaces: ERROR: $*"; }
+
+ds_cleanup() {
+    cd "$DS_START_DIR" 2>/dev/null || true
+    [ -n "$DS_TMP" ] && rm -rf "$DS_TMP"
+}
+
+ds_die() {
+    ds_err "$*"
+    ds_cleanup
+    exit 1
+}
+
+ds_fetch() {
+    local url="$1" out="$2"
+    if command -v curl >/dev/null 2>&1; then
+        if [ -n "$GITHUB_TOKEN" ]; then
+            curl -fsSL --retry 3 --retry-all-errors -H "Authorization: Bearer $GITHUB_TOKEN" -o "$out" "$url"
+        else
+            curl -fsSL --retry 3 --retry-all-errors -o "$out" "$url"
+        fi
+    elif command -v wget >/dev/null 2>&1; then
+        if [ -n "$GITHUB_TOKEN" ]; then
+            wget -q --header="Authorization: Bearer $GITHUB_TOKEN" -O "$out" "$url"
+        else
+            wget -qO "$out" "$url"
+        fi
+    else
+        return 1
+    fi
+}
+
+ds_src_has() {
+    grep -qE -- "$2" "$1" 2>/dev/null
+}
+
+ds_feature() {
+    case "$1" in
+        pidfd_open)              ds_src_has kernel/pid.c 'SYSCALL_DEFINE2\(pidfd_open' ;;
+        waitid_P_PIDFD)          ds_src_has include/uapi/linux/wait.h 'P_PIDFD' ;;
+        SO_BINDTOIFINDEX)        ds_src_has include/uapi/asm-generic/socket.h 'SO_BINDTOIFINDEX' ;;
+        STATX_MNT_ID)            ds_src_has include/uapi/linux/stat.h 'STATX_MNT_ID' ;;
+        STATX_ATTR_MOUNT_ROOT)   ds_src_has include/uapi/linux/stat.h 'STATX_ATTR_MOUNT_ROOT' ;;
+        utimensat_AT_EMPTY_PATH) ds_src_has fs/utimes.c 'AT_EMPTY_PATH' ;;
+        faccessat2)              ds_src_has include/uapi/asm-generic/unistd.h '__NR_faccessat2' ;;
+        close_range)             ds_src_has include/uapi/asm-generic/unistd.h '__NR_close_range' ;;
+        nexthop_RTNLGRP)         ds_src_has include/uapi/linux/rtnetlink.h 'RTNLGRP_NEXTHOP' ;;
+        cgroup_events_frozen)    ds_src_has kernel/cgroup.c 'frozen (%d|0)' ;;
+        *) return 1 ;;
+    esac
+}
+
+ds_patch_targets() {
+    awk '
+        /^--- a\// {
+            p = substr($0, 7)
+            sub(/\t.*/, "", p)
+            print p
+        }
+        /^\+\+\+ b\// {
+            p = substr($0, 7)
+            sub(/\t.*/, "", p)
+            print p
+        }
+    ' "$1" | sort -u
+}
+
+ds_patch_snapshot() {
+    local file="$1" dir="$2" target
+    mkdir -p "$dir/files"
+    : >"$dir/existing"
+    while IFS= read -r target; do
+        [ -f "$target" ] || continue
+        mkdir -p "$dir/files/$(dirname "$target")"
+        cp -a "$target" "$dir/files/$target"
+        printf '%s\n' "$target" >>"$dir/existing"
+    done < <(ds_patch_targets "$file")
+}
+
+ds_patch_rollback() {
+    local file="$1" dir="$2" target
+    while IFS= read -r target; do
+        rm -f "$target.rej" "$target.orig"
+        if [ -f "$dir/files/$target" ]; then
+            cp -a "$dir/files/$target" "$target"
+        else
+            rm -f "$target"
+        fi
+    done < <(ds_patch_targets "$file")
+}
+
+ds_patch_clean_rejects() {
+    local file="$1" target
+    while IFS= read -r target; do
+        rm -f "$target.rej" "$target.orig"
+    done < <(ds_patch_targets "$file")
+}
+
+ds_patch() {
+    local file="$1" label="$2" required="${3:-false}" fuzz="${4:-5}" quiet="${5:-false}"
+    local snap
+
+    if [ ! -f "$file" ]; then
+        ds_warn "$label: patch file not found ($file)."
+        DS_PATCH_FAILED=$((DS_PATCH_FAILED + 1))
+        return 1
+    fi
+
+    if patch -p1 --fuzz="$fuzz" -s -f -R --dry-run <"$file" >/dev/null 2>&1; then
+        ds_patch_clean_rejects "$file"
+        ds_log "$label: already applied, skipping."
+        DS_PATCH_SKIPPED=$((DS_PATCH_SKIPPED + 1))
+        return 0
+    fi
+
+    if ! patch -p1 --fuzz="$fuzz" -s -f --dry-run <"$file" >/dev/null 2>&1; then
+        ds_patch_clean_rejects "$file"
+        if [ "$required" = "true" ]; then
+            ds_err "$label: patch does not apply."
+        elif [ "$quiet" != "true" ]; then
+            ds_warn "$label: patch does not apply, skipping."
+        fi
+        DS_PATCH_FAILED=$((DS_PATCH_FAILED + 1))
+        return 1
+    fi
+
+    snap="$DS_TMP/patch-snap/$DS_PATCH_SEQ"
+    DS_PATCH_SEQ=$((DS_PATCH_SEQ + 1))
+    ds_patch_snapshot "$file" "$snap"
+
+    if patch -p1 --fuzz="$fuzz" -s -f <"$file" >/dev/null 2>&1; then
+        ds_patch_clean_rejects "$file"
+        rm -rf "$snap"
+        ds_log "$label: applied."
+        DS_PATCH_APPLIED=$((DS_PATCH_APPLIED + 1))
+        return 0
+    fi
+
+    ds_patch_rollback "$file" "$snap"
+    rm -rf "$snap"
+    ds_warn "$label: patch failed, changes reverted and .rej files removed."
+    DS_PATCH_FAILED=$((DS_PATCH_FAILED + 1))
+    return 1
+}
+
+# fs/mount.h has no include guard; keep only the first include of it.
+ds_dedupe_include() {
+    local f="$1" hdr="$2" n
+
+    [ -f "$f" ] || return 0
+    n=$(grep -cxF "#include \"$hdr\"" "$f")
+    [ "$n" -gt 1 ] || return 0
+    awk -v line="#include \"$hdr\"" '
+        $0 == line { if (seen++) next }
+        { print }
+    ' "$f" >"$f.ds-tmp" && mv "$f.ds-tmp" "$f"
+    ds_log "removed duplicate #include \"$hdr\" from $f."
+}
+
+ds_config() {
+    local opt="${1#CONFIG_}" val="${2:-y}"
+
+    sed -i -E \
+        -e "/^CONFIG_${opt}=/d" \
+        -e "/^# CONFIG_${opt} is not set[[:space:]]*$/d" \
+        "$MAIN_DEFCONFIG" || ds_die "could not update $MAIN_DEFCONFIG"
+
+    if [ "$val" = "n" ]; then
+        echo "# CONFIG_${opt} is not set" >>"$MAIN_DEFCONFIG"
+    else
+        echo "CONFIG_${opt}=${val}" >>"$MAIN_DEFCONFIG"
+    fi
+}
+
+ds_config_group() {
+    local title="$1"
+    shift
+    ds_log "  $title"
+    local opt
+    for opt in "$@"; do
+        ds_config "$opt" "y"
+    done
+}
+
+# --- non-GKI --------------------------------------------------------------
+
+ds_apply_nongki_patches() {
+    local xt="$DS_TMP/01.xt_qtaguid.patch"
+    local cg="$DS_TMP/02.cgroup.patch"
+
+    if [ -f net/netfilter/xt_qtaguid.c ]; then
+        ds_log "applying the xt_qtaguid panic fix..."
+        ds_fetch "$DROIDSPACES_XT_QTAGUID" "$xt" || ds_die "could not download the xt_qtaguid patch"
+        [ -s "$xt" ] || ds_die "the xt_qtaguid patch download is empty"
+        ds_patch "$xt" "xt_qtaguid panic fix" "true" 5 ||
+            ds_die "failed to apply the Droidspaces xt_qtaguid patch"
+    else
+        ds_log "xt_qtaguid not present in this tree, skipping its patch."
+    fi
+
+    if [ -f kernel/cgroup.c ]; then
+        # netprio_cgroup reads the kernfs node id; its type differs between trees.
+        if [ -f include/net/netprio_cgroup.h ] || [ -f net/core/netprio_cgroup.c ]; then
+            if grep -q "union kernfs_node_id" include/linux/kernfs.h; then
+                ds_log "netprio: union kernfs_node_id, switching to ->kn->id.id."
+                sed -i 's/css->cgroup->id/css->cgroup->kn->id.id/g' include/net/netprio_cgroup.h
+                sed -i 's/css->cgroup->id/css->cgroup->kn->id.id/g' net/core/netprio_cgroup.c
+            else
+                ds_log "netprio: scalar kernfs_node id, switching to ->kn->id."
+                sed -i 's/css->cgroup->id/css->cgroup->kn->id/g' include/net/netprio_cgroup.h
+                sed -i 's/css->cgroup->id/css->cgroup->kn->id/g' net/core/netprio_cgroup.c
+            fi
+        fi
+
+        ds_log "applying the cgroup file prefix fix..."
+        ds_fetch "$DROIDSPACES_CGROUP" "$cg" || ds_die "could not download the cgroup patch"
+        [ -s "$cg" ] || ds_die "the cgroup patch download is empty"
+        ds_patch "$cg" "cgroup file prefix fix" "true" 5 ||
+            ds_die "failed to apply the Droidspaces cgroup patch"
+    else
+        ds_warn "kernel/cgroup.c not found, skipping the cgroup patch."
+    fi
+}
+
+ds_apply_nongki_configs() {
+    ds_log "applying non-GKI configs..."
+
+    ds_config_group "IPC mechanisms" \
+        CONFIG_SYSCTL CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE
+    ds_config_group "Core namespaces" \
+        CONFIG_NAMESPACES CONFIG_PID_NS CONFIG_UTS_NS CONFIG_IPC_NS
+    ds_config_group "Seccomp" \
+        CONFIG_SECCOMP CONFIG_SECCOMP_FILTER
+    ds_config_group "Control groups" \
+        CONFIG_CGROUPS CONFIG_CGROUP_SCHED \
+        CONFIG_FAIR_GROUP_SCHED CONFIG_CGROUP_FREEZER CONFIG_CGROUP_CPUACCT
+    if [ "$ROM_IMPORT" != "pixelos" ]; then
+        ds_config_group "Control groups (device, net_prio)" \
+            CONFIG_CGROUP_DEVICE CONFIG_CGROUP_NET_PRIO
+        ds_config_group "Resource limits" \
+            CONFIG_MEMCG CONFIG_MEMCG_SWAP CONFIG_MEMCG_SWAP_ENABLED \
+            CONFIG_CFS_BANDWIDTH CONFIG_CGROUP_PIDS
+    fi
+    ds_config_group "Device filesystem" \
+        CONFIG_DEVTMPFS
+    ds_config_group "Overlay filesystem (volatile mode)" \
+        CONFIG_OVERLAY_FS
+    ds_config_group "tmpfs xattr and POSIX ACL (NixOS)" \
+        CONFIG_TMPFS_POSIX_ACL CONFIG_TMPFS_XATTR
+    ds_config_group "Firmware loading" \
+        CONFIG_FW_LOADER CONFIG_FW_LOADER_USER_HELPER CONFIG_FW_LOADER_COMPRESS
+    ds_config_group "Network isolation (NAT/none)" \
+        CONFIG_NET_NS CONFIG_VETH CONFIG_BRIDGE CONFIG_NETFILTER \
+        CONFIG_BRIDGE_NETFILTER CONFIG_NETFILTER_ADVANCED CONFIG_NF_CONNTRACK \
+        CONFIG_IP_NF_IPTABLES CONFIG_IP_NF_FILTER CONFIG_NF_NAT CONFIG_NF_TABLES \
+        CONFIG_IP_NF_TARGET_MASQUERADE CONFIG_NETFILTER_XT_TARGET_MASQUERADE \
+        CONFIG_NETFILTER_XT_TARGET_TCPMSS CONFIG_NETFILTER_XT_MATCH_ADDRTYPE \
+        CONFIG_NF_CONNTRACK_NETLINK CONFIG_NF_NAT_REDIRECT \
+        CONFIG_IP_ADVANCED_ROUTER CONFIG_IP_MULTIPLE_TABLES
+    ds_config_group "IPv4 legacy compat" \
+        CONFIG_NF_CONNTRACK_IPV4 CONFIG_NF_NAT_IPV4 CONFIG_IP_NF_NAT
+    ds_config_group "IPv6 NAT (NAT66)" \
+        CONFIG_IPV6 CONFIG_IPV6_MULTIPLE_TABLES CONFIG_IPV6_SUBTREES \
+        CONFIG_IP6_NF_IPTABLES CONFIG_IP6_NF_FILTER CONFIG_IP6_NF_MANGLE
+    ds_config CONFIG_NF_CONNTRACK_IPV6 "y"
+    if [ "$ROM_IMPORT" != "pixelos" ]; then
+        ds_config_group "IPv6 NAT (NAT66) rules" \
+            CONFIG_IP6_NF_NAT CONFIG_IP6_NF_TARGET_MASQUERADE
+        ds_config CONFIG_NF_NAT_IPV6 "y"
+    fi
+    ds_config_group "Macvlan mode" \
+        CONFIG_MACVLAN
+    ds_config_group "Sparse image containers (loop + ext4)" \
+        CONFIG_BLK_DEV_LOOP CONFIG_EXT4_FS
+    ds_config_group "FUSE and TUN inside containers" \
+        CONFIG_FUSE_FS CONFIG_TUN
+    ds_config_group "Firewall (UFW/Fail2Ban)" \
+        CONFIG_NETFILTER_XT_MATCH_COMMENT CONFIG_NETFILTER_XT_MATCH_STATE \
+        CONFIG_NETFILTER_XT_MATCH_CONNTRACK CONFIG_NETFILTER_XT_MATCH_MULTIPORT \
+        CONFIG_NETFILTER_XT_MATCH_HL CONFIG_NETFILTER_XT_TARGET_REJECT \
+        CONFIG_IP_NF_TARGET_REJECT CONFIG_IP6_NF_TARGET_REJECT \
+        CONFIG_NETFILTER_XT_TARGET_LOG CONFIG_IP_NF_TARGET_ULOG \
+        CONFIG_NETFILTER_XT_MATCH_RECENT CONFIG_NETFILTER_XT_MATCH_LIMIT \
+        CONFIG_NETFILTER_XT_MATCH_HASHLIMIT CONFIG_NETFILTER_XT_MATCH_OWNER \
+        CONFIG_NETFILTER_XT_MATCH_PKTTYPE CONFIG_NETFILTER_XT_MATCH_MARK \
+        CONFIG_NETFILTER_XT_TARGET_MARK CONFIG_IP_SET CONFIG_IP_SET_HASH_IP \
+        CONFIG_IP_SET_HASH_NET CONFIG_NETFILTER_XT_SET \
+        CONFIG_NETFILTER_NETLINK_QUEUE CONFIG_NETFILTER_NETLINK_LOG \
+        CONFIG_NETFILTER_XT_TARGET_NFLOG
+    ds_config_group "User namespaces (Docker, sandboxing)" \
+        CONFIG_USER_NS
+
+    ds_config CONFIG_ANDROID_PARANOID_NETWORK "n"
+    ds_log "  disabled ANDROID_PARANOID_NETWORK (container internet)"
+}
+
+# --- systemd 258-262 backports --------------------------------------------
+
+ds_backport_file() {
+    local rel="$1" file="$DS_BACKPORT_CACHE/${rel//\//_}"
+
+    if [ ! -s "$file" ]; then
+        if ! ds_fetch "$DS_BACKPORTS_RAW/$rel" "$file" || [ ! -s "$file" ]; then
+            return 1
+        fi
+    fi
+    printf '%s\n' "$file"
+}
+
+ds_backport_patch() {
+    local rel="$1" label="$2" feature="${3:-}" file
+
+    if [ -n "$feature" ] && ds_feature "$feature"; then
+        ds_log "$label: $feature already present, skipping."
+        DS_PATCH_SKIPPED=$((DS_PATCH_SKIPPED + 1))
+        return 0
+    fi
+
+    file=$(ds_backport_file "$rel") || {
+        ds_warn "$label: could not download $rel."
+        DS_PATCH_FAILED=$((DS_PATCH_FAILED + 1))
+        return 1
+    }
+    ds_patch "$file" "$label" "false" 2
+}
+
+ds_backport_list() {
+    local entry rel label feature
+    for entry in "$@"; do
+        IFS='|' read -r rel label feature <<<"$entry"
+        ds_backport_patch "$rel" "$label" "$feature"
+    done
+}
+
+# Cut the #if CONFIG_KSU ... #endif block above the line holding <text>.
+ds_ksu_cut_block() {
+    local f="$1" text="$2" blk="$3" strip="$4"
+
+    awk -v blk="$blk" -v text="$text" -v strip="$strip" '
+        { line[NR] = $0 }
+        END {
+            target = 0
+            for (i = 1; i <= NR; i++)
+                if (index(line[i], text)) { target = i; break }
+            if (target == 0) exit 1
+            j = target - 1
+            while (j > 0 && line[j] ~ /^[[:space:]]*$/) j--
+            if (j == 0 || line[j] !~ /^#endif/) exit 1
+            depth = 0
+            start = 0
+            for (k = j; k >= 1; k--) {
+                if (line[k] ~ /^#endif/) depth++
+                else if (line[k] ~ /^#if/) depth--
+                if (depth == 0) { start = k; break }
+            }
+            if (start == 0) exit 1
+            ksu = 0
+            for (k = start; k <= j; k++)
+                if (line[k] ~ /CONFIG_KSU/) ksu = 1
+            if (!ksu) exit 1
+            if (strip >= 1) {
+                if (start > 1 && line[start - 1] ~ /^[[:space:]]*$/) start--
+                else if (j < NR && line[j + 1] ~ /^[[:space:]]*$/) j++
+            }
+            if (strip >= 2) {
+                while (start > 1 && line[start - 1] ~ /^[[:space:]]*$/) start--
+                while (j < NR && line[j + 1] ~ /^[[:space:]]*$/) j++
+            }
+            for (k = start; k <= j; k++) print line[k] > blk
+            close(blk)
+            for (i = 1; i <= NR; i++)
+                if (i < start || i > j) print line[i]
+        }
+    ' "$f" >"$f.ds-tmp" && mv "$f.ds-tmp" "$f"
+}
+
+ds_ksu_insert_block() {
+    local f="$1" text="$2" blk="$3"
+
+    [ -s "$blk" ] || return 0
+    awk -v blk="$blk" -v text="$text" '
+        !done && index($0, text) {
+            while ((getline l < blk) > 0) print l
+            close(blk)
+            done = 1
+        }
+        { print }
+    ' "$f" >"$f.ds-tmp" && mv "$f.ds-tmp" "$f"
+}
+
+# The KernelSU hook block sits inside the faccessat2 hunk; move it aside, patch, restore.
+ds_patch_around_ksu_block() {
+    local file="$1" label="$2"
+    local f="fs/open.c" bak="$DS_TMP/ksu-open.c.bak"
+    local blk_a="$DS_TMP/ksu-decl.blk" blk_b="$DS_TMP/ksu-call.blk"
+    local before=$DS_PATCH_FAILED
+
+    if ds_patch "$file" "$label" "false" 2 "true"; then
+        return 0
+    fi
+    DS_PATCH_FAILED=$before
+
+    if ! grep -q 'CONFIG_KSU' "$f" 2>/dev/null; then
+        DS_PATCH_FAILED=$((before + 1))
+        ds_warn "$label: patch does not apply, skipping."
+        return 1
+    fi
+
+    cp -a "$f" "$bak" || {
+        DS_PATCH_FAILED=$((before + 1))
+        ds_warn "$label: could not back up $f."
+        return 1
+    }
+
+    if ! ds_ksu_cut_block "$f" 'SYSCALL_DEFINE3(faccessat,' "$blk_a" 1 ||
+        ! ds_ksu_cut_block "$f" 'return do_faccessat(dfd, filename, mode);' "$blk_b" 2; then
+        cp -a "$bak" "$f"
+        rm -f "$f.ds-tmp" "$blk_a" "$blk_b"
+        DS_PATCH_FAILED=$((before + 1))
+        ds_warn "$label: patch does not apply, skipping."
+        return 1
+    fi
+
+    if ! ds_patch "$file" "$label" "false" 2 "true"; then
+        cp -a "$bak" "$f"
+        rm -f "$blk_a" "$blk_b"
+        DS_PATCH_FAILED=$((before + 1))
+        ds_warn "$label: patch does not apply, skipping."
+        return 1
+    fi
+
+    ds_ksu_insert_block "$f" 'SYSCALL_DEFINE3(faccessat,' "$blk_a"
+    ds_ksu_insert_block "$f" 'return do_faccessat(dfd, filename, mode, 0);' "$blk_b"
+
+    if [ "$(grep -c 'ksu_handle_faccessat' "$f")" -ge 2 ] &&
+        grep -q 'SYSCALL_DEFINE4(faccessat2' "$f"; then
+        rm -f "$bak" "$blk_a" "$blk_b"
+        ds_log "$label: applied around the KernelSU hook block."
+        return 0
+    fi
+
+    cp -a "$bak" "$f"
+    rm -f "$blk_a" "$blk_b"
+    ds_warn "$label: could not restore the KernelSU block; fs/open.c rolled back."
+    DS_PATCH_FAILED=$((before + 1))
+    return 1
+}
+
+ds_backport_faccessat2() {
+    local rel="$1" label="$2" file
+
+    if ds_feature faccessat2; then
+        ds_log "$label: faccessat2 already present, skipping."
+        DS_PATCH_SKIPPED=$((DS_PATCH_SKIPPED + 1))
+        return 0
+    fi
+
+    file=$(ds_backport_file "$rel") || {
+        ds_warn "$label: could not download $rel."
+        DS_PATCH_FAILED=$((DS_PATCH_FAILED + 1))
+        return 1
+    }
+    ds_patch_around_ksu_block "$file" "$label"
+}
+
+# No upstream patch for 4.14; add the missing "frozen 0" line by hand.
+ds_cgroup_frozen_fix() {
+    local f="kernel/cgroup.c" bak
+
+    ds_feature cgroup_events_frozen && return 0
+
+    [ -f "$f" ] || return 1
+    grep -q 'static int cgroup_events_show' "$f" || return 1
+    bak="$f.ds-bak"
+    cp -a "$f" "$bak" || return 1
+    awk '
+        /static int cgroup_events_show\(/ { infn = 1 }
+        infn && !done && /^[[:space:]]*return 0;/ {
+            print "\tseq_puts(seq, \"frozen 0\\n\");"
+            done = 1
+        }
+        { print }
+        infn && done { infn = 0 }
+    ' "$f" >"$f.ds-tmp" && mv "$f.ds-tmp" "$f" || {
+        rm -f "$f.ds-tmp"
+        mv "$bak" "$f"
+        return 1
+    }
+    if ds_feature cgroup_events_frozen; then
+        rm -f "$bak"
+        ds_log "cgroup: added the frozen key to cgroup.events."
+        return 0
+    fi
+    mv "$bak" "$f"
+    return 1
+}
+
+ds_pidfd_backport_414() {
+    local rel
+    ds_log "applying the 4.14 pidfd backport..."
+    for rel in \
+        "pidfd-backport-4.14/0001-BACKPORT-signal-add-pidfd_send_signal-syscall.patch" \
+        "pidfd-backport-4.14/0002-UPSTREAM-signal-don-t-silently-convert-SI_USER-signa.patch" \
+        "pidfd-backport-4.14/0003-UPSTREAM-signal-use-fdget-since-we-don-t-allow-O_PAT.patch" \
+        "pidfd-backport-4.14/0004-BACKPORT-clone-add-CLONE_PIDFD.patch" \
+        "pidfd-backport-4.14/0005-BACKPORT-signal-support-CLONE_PIDFD-with-pidfd_send_.patch" \
+        "pidfd-backport-4.14/0006-UPSTREAM-fork-do-not-release-lock-that-wasn-t-taken.patch" \
+        "pidfd-backport-4.14/0007-UPSTREAM-signal-improve-comments.patch" \
+        "pidfd-backport-4.14/0008-UPSTREAM-pidfd-add-polling-support.patch" \
+        "pidfd-backport-4.14/0009-BACKPORT-pid-add-pidfd_open.patch" \
+        "pidfd-backport-4.14/0010-BACKPORT-arch-wire-up-pidfd_open.patch" \
+        "pidfd-backport-4.14/0011-UPSTREAM-pidfd-fix-a-poll-race-when-setting-exit_sta.patch" \
+        "pidfd-backport-4.14/0012-BACKPORT-arch-add-pidfd-and-io_uring-syscalls-everyw.patch"; do
+        ds_backport_patch "$rel" "pidfd 4.14: ${rel##*/}"
+    done
+}
+
+ds_backports_414() {
+    if ! ds_feature pidfd_open; then
+        ds_pidfd_backport_414
+    else
+        ds_log "pidfd already present, skipping the 4.14 pidfd backport."
+    fi
+
+    ds_log "applying the 4.14 systemd backport series..."
+    ds_backport_list \
+        "kernel-4.14-series/0001-pidfd-add-P_PIDFD-to-waitid.patch|4.14: waitid(P_PIDFD)|waitid_P_PIDFD" \
+        "kernel-4.14-series/0002-fork-don-t-check-parent_tidptr-with-CLONE_PIDFD.patch|4.14: parent_tidptr fix|" \
+        "kernel-4.14-series/0003-net-introduce-SO_BINDTOIFINDEX-sockopt.patch|4.14: SO_BINDTOIFINDEX|SO_BINDTOIFINDEX" \
+        "kernel-4.14-series/0004-statx-add-mount-ID.patch|4.14: statx mount ID|STATX_MNT_ID" \
+        "kernel-4.14-series/0005-statx-add-mount_root.patch|4.14: statx mount root|STATX_ATTR_MOUNT_ROOT" \
+        "kernel-4.14-series/0006-utimensat-AT_EMPTY_PATH-support.patch|4.14: utimensat AT_EMPTY_PATH|utimensat_AT_EMPTY_PATH"
+
+    ds_backport_faccessat2 \
+        "kernel-4.14-series/0007-vfs-add-faccessat2-syscall.patch" "4.14: faccessat2"
+
+    ds_backport_list \
+        "kernel-4.14-series/0008-open-add-close_range.patch|4.14: close_range|close_range" \
+        "kernel-4.14-series/0009-arch-wire-up-close_range.patch|4.14: close_range wiring|close_range" \
+        "kernel-4.14-series/0010-rtnetlink-accept-nexthop-message-types-and-multicast.patch|4.14: nexthop rtnetlink|nexthop_RTNLGRP"
+
+    ds_cgroup_frozen_fix || ds_log "4.14: cgroup.events has no frozen key; login session stops may hang."
+}
+
+ds_apply_backports() {
+    if [ "$DROIDSPACES_BACKPORTS" != "true" ]; then
+        ds_log "systemd backports disabled by DROIDSPACES_BACKPORTS."
+        return 0
+    fi
+
+    mkdir -p "$DS_BACKPORT_CACHE"
+    ds_log "fetching systemd backports from $DS_BACKPORTS_RAW..."
+    ds_backports_414
+}
+
+# --- main -----------------------------------------------------------------
+
+cd "${KERNEL_DIR:-.}" || ds_die "could not enter the kernel root"
+
+if [ -z "$MAIN_DEFCONFIG" ] || [ ! -f "$MAIN_DEFCONFIG" ]; then
+    ds_die "main defconfig not found (MAIN_DEFCONFIG='$MAIN_DEFCONFIG')"
 fi
 
-# Apply xt_qtaguid patch if it exists
-if [[ "$XT_QTAGUID_CHECK" == "true" ]]; then
-    echo "-- Droidspaces: net/netfilter/xt_qtaguid.c exist, applying patch..."
-    wget -qO- $DROIDSPACES_XT_QTAGUID | patch -s -p1 --fuzz=5 || { echo "-- Fatal: Failed to apply Droidspaces xt_qtaguid patch!"; exit 1; }
+ds_log "kernel ${KERNEL_VERSION:-4.14} (davinci, non-GKI)"
+
+ds_apply_nongki_patches
+ds_apply_nongki_configs
+ds_apply_backports
+
+# The statx backport and the KernelSU hook both include fs/mount.h; keep one.
+ds_dedupe_include fs/stat.c mount.h
+
+ds_log "patches: $DS_PATCH_APPLIED applied, $DS_PATCH_SKIPPED skipped, $DS_PATCH_FAILED not applied."
+if [ "$DS_PATCH_FAILED" -gt 0 ]; then
+    ds_warn "some optional patches did not apply; see the lines above."
 fi
 
-# Change kernfs id access on 4.14
-echo "-- Droidspaces: Kernel is 4.14, changing id..."
-if grep -q "union kernfs_node_id" include/linux/kernfs.h; then
-    echo "-- Droidspaces: Detected union kernfs_node_id, using .id.id..."
-    sed -i 's/css->cgroup->id/css->cgroup->kn->id.id/g' include/net/netprio_cgroup.h
-    sed -i 's/css->cgroup->id/css->cgroup->kn->id.id/g' net/core/netprio_cgroup.c
-else
-    echo "-- Droidspaces: Detected scalar kernfs_node id, using ->id..."
-    sed -i 's/css->cgroup->id/css->cgroup->kn->id/g' include/net/netprio_cgroup.h
-    sed -i 's/css->cgroup->id/css->cgroup->kn->id/g' net/core/netprio_cgroup.c
-fi
-
-# Apply cgroup patch
-echo "-- Droidspaces: Applying cgroup patch..."
-wget -qO- $DROIDSPACES_CGROUP | patch -s -p1 --fuzz=5 || { echo "-- Fatal: Failed to apply Droidspaces cgroup patch!"; exit 1; }
-
-# IPC mechanisms
-echo "CONFIG_SYSCTL=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_SYSVIPC=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_POSIX_MQUEUE=y" >> $MAIN_DEFCONFIG
-
-# Core namespace support
-echo "CONFIG_NAMESPACES=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_PID_NS=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_UTS_NS=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IPC_NS=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_USER_NS=y" >> $MAIN_DEFCONFIG
-
-# Seccomp support
-echo "CONFIG_SECCOMP=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_SECCOMP_FILTER=y" >> $MAIN_DEFCONFIG
-
-# Control groups support
-echo "CONFIG_CGROUPS=y" >> $MAIN_DEFCONFIG
-
-if [ "$ROM_IMPORT" != "pixelos" ]; then
-    echo "CONFIG_CGROUP_DEVICE=y" >> $MAIN_DEFCONFIG
-    echo "CONFIG_CGROUP_PIDS=y" >> $MAIN_DEFCONFIG
-    echo "CONFIG_MEMCG=y" >> $MAIN_DEFCONFIG
-    echo "CONFIG_CGROUP_NET_PRIO=y" >> $MAIN_DEFCONFIG
-    echo "CONFIG_CFS_BANDWIDTH=y" >> $MAIN_DEFCONFIG
-fi
-echo "CONFIG_CGROUP_SCHED=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_FAIR_GROUP_SCHED=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_CGROUP_CPUACCT=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_CGROUP_FREEZER=y" >> $MAIN_DEFCONFIG
-
-# Device filesystem support
-echo "CONFIG_DEVTMPFS=y" >> $MAIN_DEFCONFIG
-
-# Overlay filesystem support (required for volatile mode)
-echo "CONFIG_OVERLAY_FS=y" >> $MAIN_DEFCONFIG
-
-# Enable xattr, posix acl support on tmpfs
-echo "CONFIG_TMPFS_POSIX_ACL=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_TMPFS_XATTR=y" >> $MAIN_DEFCONFIG
-
-# Firmware loading support
-echo "CONFIG_FW_LOADER=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_FW_LOADER_USER_HELPER=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_FW_LOADER_COMPRESS=y" >> $MAIN_DEFCONFIG
-
-# Droidspaces Network Isolation Support - NAT/none modes
-echo "CONFIG_NET_NS=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_VETH=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_BRIDGE=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_BRIDGE_NETFILTER=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_ADVANCED=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NF_CONNTRACK=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_NF_IPTABLES=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_NF_FILTER=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NF_NAT=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NF_TABLES=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_NF_TARGET_MASQUERADE=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_TARGET_TCPMSS=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NF_CONNTRACK_NETLINK=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NF_NAT_REDIRECT=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_ADVANCED_ROUTER=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_MULTIPLE_TABLES=y" >> $MAIN_DEFCONFIG
-
-# legacy compat
-echo "CONFIG_NF_CONNTRACK_IPV4=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NF_NAT_IPV4=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_NF_NAT=y" >> $MAIN_DEFCONFIG
-
-echo "CONFIG_IPV6=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IPV6_MULTIPLE_TABLES=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP6_NF_IPTABLES=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP6_NF_FILTER=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP6_NF_MANGLE=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NF_CONNTRACK_IPV6=y" >> $MAIN_DEFCONFIG
-if [ "$ROM_IMPORT" != "pixelos" ]; then
-    echo "CONFIG_IP6_NF_NAT=y" >> $MAIN_DEFCONFIG
-    echo "CONFIG_IP6_NF_TARGET_MASQUERADE=y" >> $MAIN_DEFCONFIG
-    echo "CONFIG_NF_NAT_IPV6=y" >> $MAIN_DEFCONFIG
-fi
-
-# Disable this on older kernels to make internet work
-echo "CONFIG_ANDROID_PARANOID_NETWORK=n" >> $MAIN_DEFCONFIG
-
-# UFW & FAIL2BAN CORE
-echo "CONFIG_NETFILTER_XT_MATCH_COMMENT=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_STATE=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_MULTIPORT=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_HL=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_TARGET_REJECT=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_NF_TARGET_REJECT=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_TARGET_LOG=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_NF_TARGET_ULOG=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_RECENT=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_LIMIT=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_HASHLIMIT=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_OWNER=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_PKTTYPE=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_MATCH_MARK=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_TARGET_MARK=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_SET=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_SET_HASH_IP=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_IP_SET_HASH_NET=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_SET=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_NETLINK_QUEUE=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_NETLINK_LOG=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_NETFILTER_XT_TARGET_NFLOG=y" >> $MAIN_DEFCONFIG
+ds_cleanup

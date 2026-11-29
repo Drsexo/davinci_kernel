@@ -42,3 +42,6 @@
 /scripts/patches/toco-lineage.sh
 /scripts/patches/toco-pixelos.sh
 /scripts/patches/violet-lineage.sh
+
+/scripts/external/patch-usb-legacy-webcam-sm7325.sh
+/scripts/external/patch-usb-otg-sm7325.sh
