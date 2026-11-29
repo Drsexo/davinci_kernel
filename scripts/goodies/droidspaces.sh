@@ -68,7 +68,7 @@ ds_feature() {
         faccessat2)              ds_src_has include/uapi/asm-generic/unistd.h '__NR_faccessat2' ;;
         close_range)             ds_src_has include/uapi/asm-generic/unistd.h '__NR_close_range' ;;
         nexthop_RTNLGRP)         ds_src_has include/uapi/linux/rtnetlink.h 'RTNLGRP_NEXTHOP' ;;
-        cgroup_events_frozen)    ds_src_has kernel/cgroup.c 'frozen (%d|0)' ;;
+        cgroup_events_frozen)    ds_src_has kernel/cgroup/cgroup.c 'frozen (%d|0)' || ds_src_has kernel/cgroup.c 'frozen (%d|0)' ;;
         *) return 1 ;;
     esac
 }
@@ -221,7 +221,7 @@ ds_apply_nongki_patches() {
         ds_log "xt_qtaguid not present in this tree, skipping its patch."
     fi
 
-    if [ -f kernel/cgroup.c ]; then
+    if [ -f kernel/cgroup/cgroup.c ] || [ -f kernel/cgroup.c ]; then
         # netprio_cgroup reads the kernfs node id; its type differs between trees.
         if [ -f include/net/netprio_cgroup.h ] || [ -f net/core/netprio_cgroup.c ]; then
             if grep -q "union kernfs_node_id" include/linux/kernfs.h; then
@@ -241,7 +241,7 @@ ds_apply_nongki_patches() {
         ds_patch "$cg" "cgroup file prefix fix" "true" 5 ||
             ds_die "failed to apply the Droidspaces cgroup patch"
     else
-        ds_warn "kernel/cgroup.c not found, skipping the cgroup patch."
+        ds_warn "cgroup core not found, skipping the cgroup patch."
     fi
 }
 
@@ -355,122 +355,52 @@ ds_backport_list() {
     done
 }
 
-# Cut the #if CONFIG_KSU ... #endif block above the line holding <text>.
-ds_ksu_cut_block() {
-    local f="$1" text="$2" blk="$3" strip="$4"
+# The stock patch expects syscall tables ending at pidfd_open (434); ours carry
+# close_range (436) and epoll_pwait2 (441) already, so its count hunks miss and
+# the dry-run rejects the whole patch. Force it, then add what the rejected
+# hunks were supposed to add. The KernelSU hook does not collide with the
+# fs/open.c hunks.
+ds_faccessat2_repair() {
+    local label="$1" n
 
-    awk -v blk="$blk" -v text="$text" -v strip="$strip" '
-        { line[NR] = $0 }
-        END {
-            target = 0
-            for (i = 1; i <= NR; i++)
-                if (index(line[i], text)) { target = i; break }
-            if (target == 0) exit 1
-            j = target - 1
-            while (j > 0 && line[j] ~ /^[[:space:]]*$/) j--
-            if (j == 0 || line[j] !~ /^#endif/) exit 1
-            depth = 0
-            start = 0
-            for (k = j; k >= 1; k--) {
-                if (line[k] ~ /^#endif/) depth++
-                else if (line[k] ~ /^#if/) depth--
-                if (depth == 0) { start = k; break }
-            }
-            if (start == 0) exit 1
-            ksu = 0
-            for (k = start; k <= j; k++)
-                if (line[k] ~ /CONFIG_KSU/) ksu = 1
-            if (!ksu) exit 1
-            if (strip >= 1) {
-                if (start > 1 && line[start - 1] ~ /^[[:space:]]*$/) start--
-                else if (j < NR && line[j + 1] ~ /^[[:space:]]*$/) j++
-            }
-            if (strip >= 2) {
-                while (start > 1 && line[start - 1] ~ /^[[:space:]]*$/) start--
-                while (j < NR && line[j + 1] ~ /^[[:space:]]*$/) j++
-            }
-            for (k = start; k <= j; k++) print line[k] > blk
-            close(blk)
-            for (i = 1; i <= NR; i++)
-                if (i < start || i > j) print line[i]
-        }
-    ' "$f" >"$f.ds-tmp" && mv "$f.ds-tmp" "$f"
-}
-
-ds_ksu_insert_block() {
-    local f="$1" text="$2" blk="$3"
-
-    [ -s "$blk" ] || return 0
-    awk -v blk="$blk" -v text="$text" '
-        !done && index($0, text) {
-            while ((getline l < blk) > 0) print l
-            close(blk)
-            done = 1
-        }
-        { print }
-    ' "$f" >"$f.ds-tmp" && mv "$f.ds-tmp" "$f"
-}
-
-# The KernelSU hook block sits inside the faccessat2 hunk; move it aside, patch, restore.
-ds_patch_around_ksu_block() {
-    local file="$1" label="$2"
-    local f="fs/open.c" bak="$DS_TMP/ksu-open.c.bak"
-    local blk_a="$DS_TMP/ksu-decl.blk" blk_b="$DS_TMP/ksu-call.blk"
-    local before=$DS_PATCH_FAILED
-
-    if ds_patch "$file" "$label" "false" 2 "true"; then
-        return 0
+    if ! grep -q '#define __NR_faccessat2' include/uapi/asm-generic/unistd.h; then
+        sed -i '/^__SYSCALL(__NR_pidfd_open, sys_pidfd_open)/a #define __NR_faccessat2 439\n__SYSCALL(__NR_faccessat2, sys_faccessat2)' include/uapi/asm-generic/unistd.h
+        ds_log "$label: added __NR_faccessat2 to asm-generic/unistd.h."
     fi
-    DS_PATCH_FAILED=$before
-
-    if ! grep -q 'CONFIG_KSU' "$f" 2>/dev/null; then
-        DS_PATCH_FAILED=$((before + 1))
-        ds_warn "$label: patch does not apply, skipping."
-        return 1
+    n=$(sed -n 's/^#define __NR_syscalls \([0-9]\+\).*/\1/p' include/uapi/asm-generic/unistd.h | head -n1)
+    if [ -n "$n" ] && [ "$n" -lt 440 ]; then
+        sed -i "s/^#define __NR_syscalls $n\$/#define __NR_syscalls 440/" include/uapi/asm-generic/unistd.h
+        ds_log "$label: bumped __NR_syscalls $n to 440."
     fi
 
-    cp -a "$f" "$bak" || {
-        DS_PATCH_FAILED=$((before + 1))
-        ds_warn "$label: could not back up $f."
-        return 1
-    }
-
-    if ! ds_ksu_cut_block "$f" 'SYSCALL_DEFINE3(faccessat,' "$blk_a" 1 ||
-        ! ds_ksu_cut_block "$f" 'return do_faccessat(dfd, filename, mode);' "$blk_b" 2; then
-        cp -a "$bak" "$f"
-        rm -f "$f.ds-tmp" "$blk_a" "$blk_b"
-        DS_PATCH_FAILED=$((before + 1))
-        ds_warn "$label: patch does not apply, skipping."
-        return 1
+    if ! grep -q '#define __NR_faccessat2' arch/arm64/include/asm/unistd32.h; then
+        sed -i '/^__SYSCALL(__NR_pidfd_open, sys_pidfd_open)/a #define __NR_faccessat2 439\n__SYSCALL(__NR_faccessat2, sys_faccessat2)' arch/arm64/include/asm/unistd32.h
+        ds_log "$label: added __NR_faccessat2 to arm64 unistd32.h."
+    fi
+    n=$(sed -n 's/^#define __NR_compat_syscalls[[:space:]]\+\([0-9]\+\).*/\1/p' arch/arm64/include/asm/unistd.h | head -n1)
+    if [ -n "$n" ] && [ "$n" -lt 440 ]; then
+        sed -i "s/^#define __NR_compat_syscalls[[:space:]]\+$n\$/#define __NR_compat_syscalls\t\t440/" arch/arm64/include/asm/unistd.h
+        ds_log "$label: bumped __NR_compat_syscalls $n to 440."
     fi
 
-    if ! ds_patch "$file" "$label" "false" 2 "true"; then
-        cp -a "$bak" "$f"
-        rm -f "$blk_a" "$blk_b"
-        DS_PATCH_FAILED=$((before + 1))
-        ds_warn "$label: patch does not apply, skipping."
-        return 1
+    if [ -f arch/arm/tools/syscall.tbl ] && ! grep -q 'faccessat2' arch/arm/tools/syscall.tbl; then
+        sed -i '/^434[[:space:]]\+common[[:space:]]\+pidfd_open/a 439\tcommon\tfaccessat2\t\t\tsys_faccessat2' arch/arm/tools/syscall.tbl
+    fi
+    if [ -f arch/x86/entry/syscalls/syscall_32.tbl ] && ! grep -q 'faccessat2' arch/x86/entry/syscalls/syscall_32.tbl; then
+        sed -i '/^434[[:space:]]\+i386[[:space:]]\+pidfd_open/a 439\ti386\tfaccessat2\t\tsys_faccessat2' arch/x86/entry/syscalls/syscall_32.tbl
+    fi
+    if [ -f arch/x86/entry/syscalls/syscall_64.tbl ] && ! grep -q 'faccessat2' arch/x86/entry/syscalls/syscall_64.tbl; then
+        sed -i '/^434[[:space:]]\+common[[:space:]]\+pidfd_open/a 439\tcommon\tfaccessat2\t\t\tsys_faccessat2' arch/x86/entry/syscalls/syscall_64.tbl
     fi
 
-    ds_ksu_insert_block "$f" 'SYSCALL_DEFINE3(faccessat,' "$blk_a"
-    ds_ksu_insert_block "$f" 'return do_faccessat(dfd, filename, mode, 0);' "$blk_b"
-
-    if [ "$(grep -c 'ksu_handle_faccessat' "$f")" -ge 2 ] &&
-        grep -q 'SYSCALL_DEFINE4(faccessat2' "$f"; then
-        rm -f "$bak" "$blk_a" "$blk_b"
-        ds_log "$label: applied around the KernelSU hook block."
-        return 0
-    fi
-
-    cp -a "$bak" "$f"
-    rm -f "$blk_a" "$blk_b"
-    ds_warn "$label: could not restore the KernelSU block; fs/open.c rolled back."
-    DS_PATCH_FAILED=$((before + 1))
-    return 1
+    grep -q '#define __NR_faccessat2' include/uapi/asm-generic/unistd.h ||
+        ds_warn "$label: asm-generic/unistd.h still lacks faccessat2."
+    grep -q '#define __NR_faccessat2' arch/arm64/include/asm/unistd32.h ||
+        ds_warn "$label: arm64 compat table still lacks faccessat2."
 }
 
 ds_backport_faccessat2() {
-    local rel="$1" label="$2" file
+    local rel="$1" label="$2" file before snap
 
     if ds_feature faccessat2; then
         ds_log "$label: faccessat2 already present, skipping."
@@ -483,38 +413,67 @@ ds_backport_faccessat2() {
         DS_PATCH_FAILED=$((DS_PATCH_FAILED + 1))
         return 1
     }
-    ds_patch_around_ksu_block "$file" "$label"
+
+    before=$DS_PATCH_FAILED
+    if ds_patch "$file" "$label" "false" 2 "true"; then
+        return 0
+    fi
+    DS_PATCH_FAILED=$before
+
+    snap="$DS_TMP/faccessat2-snap"
+    ds_patch_snapshot "$file" "$snap"
+    patch -p1 --fuzz=5 -s -f <"$file" >/dev/null 2>&1
+    ds_patch_clean_rejects "$file"
+
+    if ! grep -q 'long do_faccessat(int dfd' fs/open.c ||
+        ! grep -q 'SYSCALL_DEFINE4(faccessat2' fs/open.c ||
+        ! grep -q 'flags & ~(AT_EACCESS' fs/open.c; then
+        ds_patch_rollback "$file" "$snap"
+        rm -rf "$snap"
+        ds_warn "$label: patch does not apply, skipping."
+        DS_PATCH_FAILED=$((before + 1))
+        return 1
+    fi
+
+    ds_faccessat2_repair "$label"
+    rm -rf "$snap"
+    ds_log "$label: applied with repaired syscall tables."
+    DS_PATCH_APPLIED=$((DS_PATCH_APPLIED + 1))
+    return 0
 }
 
-# No upstream patch for 4.14; add the missing "frozen 0" line by hand.
+# No upstream patch for flat 4.14 trees; add the missing "frozen 0" line by hand.
 ds_cgroup_frozen_fix() {
-    local f="kernel/cgroup.c" bak
+    local f bak
 
     ds_feature cgroup_events_frozen && return 0
 
-    [ -f "$f" ] || return 1
-    grep -q 'static int cgroup_events_show' "$f" || return 1
-    bak="$f.ds-bak"
-    cp -a "$f" "$bak" || return 1
-    awk '
-        /static int cgroup_events_show\(/ { infn = 1 }
-        infn && !done && /^[[:space:]]*return 0;/ {
-            print "\tseq_puts(seq, \"frozen 0\\n\");"
-            done = 1
+    for f in kernel/cgroup/cgroup.c kernel/cgroup.c; do
+        [ -f "$f" ] || continue
+        grep -q 'static int cgroup_events_show' "$f" || continue
+        bak="$f.ds-bak"
+        cp -a "$f" "$bak" || return 1
+        awk '
+            /static int cgroup_events_show\(/ { infn = 1 }
+            infn && !done && /^[[:space:]]*return 0;/ {
+                print "\tseq_puts(seq, \"frozen 0\\n\");"
+                done = 1
+            }
+            { print }
+            infn && done { infn = 0 }
+        ' "$f" >"$f.ds-tmp" && mv "$f.ds-tmp" "$f" || {
+            rm -f "$f.ds-tmp"
+            mv "$bak" "$f"
+            return 1
         }
-        { print }
-        infn && done { infn = 0 }
-    ' "$f" >"$f.ds-tmp" && mv "$f.ds-tmp" "$f" || {
-        rm -f "$f.ds-tmp"
+        if ds_feature cgroup_events_frozen; then
+            rm -f "$bak"
+            ds_log "cgroup: added the frozen key to cgroup.events."
+            return 0
+        fi
         mv "$bak" "$f"
         return 1
-    }
-    if ds_feature cgroup_events_frozen; then
-        rm -f "$bak"
-        ds_log "cgroup: added the frozen key to cgroup.events."
-        return 0
-    fi
-    mv "$bak" "$f"
+    done
     return 1
 }
 
