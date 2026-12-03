@@ -48,6 +48,18 @@ apply_patches "$BBR2_PATCH"
 echo "-- Applying fgetpriority patch..."
 apply_patches "scripts/goodies/patches/fgetpriority/find_user-blind.patch"
 
+# Restart crashed subsystems instead of panicking the kernel
+SSR_REPO="https://github.com/tbyool/android_kernel_xiaomi_sm6150/commit"
+SSR_PATCH1="$SSR_REPO/a96d75e8fae4.patch"
+SSR_PATCH2="$SSR_REPO/058cc89de375.patch"
+SSR_PATCH3="$SSR_REPO/1bcf2ac53da3.patch"
+SSR_PATCH4="$SSR_REPO/eaaff4d2092e.patch"
+echo "-- Disabling panic on subsystem crash..."
+apply_patches "$SSR_PATCH1"
+apply_patches "$SSR_PATCH2"
+apply_patches "$SSR_PATCH3"
+apply_patches "$SSR_PATCH4"
+
 # Common configs for 4.14
 echo "-- Tuning default configs..."
 echo "CONFIG_LTO_CLANG=y" >> $MAIN_DEFCONFIG
