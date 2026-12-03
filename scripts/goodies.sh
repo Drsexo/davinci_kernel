@@ -27,3 +27,7 @@ source scripts/goodies/rekernel.sh
 # Misc
 chmod +x scripts/goodies/misc.sh
 source scripts/goodies/misc.sh
+
+# Lineage_Hide
+chmod +x scripts/goodies/lineagehide.sh
+source scripts/goodies/lineagehide.sh
