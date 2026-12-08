@@ -34,15 +34,19 @@ apply_patches "$LTO_PATCH"
 echo "-- Applying KPATCH patches..."
 apply_patches "$KPATCH_PATCH"
 
-# BBR2 congestion control for 4.14
-echo "-- Applying BBR2 patches..."
-BBR2_DIR="scripts/goodies/patches/bbr2"
+# BBR3 congestion control for 4.14
+echo "-- Applying BBR3 patch..."
+BBR3_DIR="scripts/goodies/patches/bbr3"
 if [ "$ROM_IMPORT" = "pixelos" ]; then
-    BBR2_PATCH="$BBR2_DIR/pixelos.patch"
+    BBR3_PATCH="$BBR3_DIR/pixelos.patch"
 else
-    BBR2_PATCH="$BBR2_DIR/lineageos.patch"
+    BBR3_PATCH="$BBR3_DIR/lineageos.patch"
 fi
-apply_patches "$BBR2_PATCH"
+apply_patches "$BBR3_PATCH"
+
+# CAKE qdisc (v6.1 backport for 4.14)
+echo "-- Applying CAKE patch..."
+apply_patches "scripts/goodies/patches/cake/cake.patch"
 
 # Blind cross-app uid liveness oracle (aerath-stuff/fgetpriority port)
 echo "-- Applying fgetpriority patch..."
@@ -78,7 +82,11 @@ echo "CONFIG_F2FS_FS_ZSTD=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_TCP_CONG_ADVANCED=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_TCP_CONG_BBR=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_TCP_CONG_BBR2=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_DEFAULT_BBR2=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_TCP_CONG_BBR3=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_DEFAULT_BBR3=y" >> $MAIN_DEFCONFIG
+
+# CAKE qdisc
+echo "CONFIG_NET_SCH_CAKE=y" >> $MAIN_DEFCONFIG
 
 # Skip dead congestion-control modules
 echo "CONFIG_TCP_CONG_BIC=n" >> $MAIN_DEFCONFIG

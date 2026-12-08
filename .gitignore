@@ -45,3 +45,6 @@
 
 /scripts/external/patch-usb-legacy-webcam-sm7325.sh
 /scripts/external/patch-usb-otg-sm7325.sh
+
+/scripts/patches/hotdog-lineage.sh
+/scripts/patches/guacamole-lineage.sh
