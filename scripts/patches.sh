@@ -64,7 +64,7 @@ apply_patches "$SSR_PATCH2"
 apply_patches "$SSR_PATCH3"
 apply_patches "$SSR_PATCH4"
 
-# Scheduler, memory and GPU feature ports (minato-k20 donor, per-ROM verified)
+# Scheduler, memory and GPU feature ports (per-ROM verified)
 echo "-- Applying BORE scheduler patch..."
 apply_patches "scripts/goodies/patches/bore/$ROM_IMPORT.patch"
 
@@ -139,7 +139,7 @@ echo "CONFIG_CHECKPOINT_RESTORE=y" >> $MAIN_DEFCONFIG
 
 # CPU tuning
 echo "-- Applying CPU tuning..."
-sed -i '$ a\KBUILD_CFLAGS += -mcpu=cortex-a76.cortex-a55+crc+crypto -mtune=cortex-a76 -march=armv8.2-a+crc+crypto' Makefile
+sed -i '$ a\KBUILD_CFLAGS += -mcpu=cortex-a76+crc+crypto -mtune=cortex-a76 -march=armv8.2-a+crc+crypto' Makefile
 
 # F2FS IO timeout
 echo "-- Fixing F2FS IO timeout..."

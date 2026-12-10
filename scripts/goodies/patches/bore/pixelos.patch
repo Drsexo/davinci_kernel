@@ -517,8 +517,7 @@ diff --git a/kernel/sysctl.c b/kernel/sysctl.c
 index 08ca08a..d8212dc 100644
 --- a/kernel/sysctl.c
 +++ b/kernel/sysctl.c
-@@ -158,6 +158,19 @@ static int minolduid;
- static int ngroups_max = NGROUPS_MAX;
+@@ -159,5 +159,18 @@
  static const int cap_last_cap = CAP_LAST_CAP;
  
 +#ifdef CONFIG_SCHED_BORE
