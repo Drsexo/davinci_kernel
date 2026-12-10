@@ -1,0 +1,65 @@
+diff --git a/drivers/gpu/msm/kgsl.c b/drivers/gpu/msm/kgsl.c
+index 23a394f..53b010f 100644
+--- a/drivers/gpu/msm/kgsl.c
++++ b/drivers/gpu/msm/kgsl.c
+@@ -20,6 +20,7 @@
+ #include <linux/debugfs.h>
+ #include <linux/uaccess.h>
+ #include <linux/interrupt.h>
++#include <linux/cpumask.h>
+ #include <linux/workqueue.h>
+ #include <linux/dma-buf.h>
+ #include <linux/pm_runtime.h>
+@@ -5063,6 +5064,9 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
+ 		goto error_pwrctrl_close;
+ 	}
+ 	disable_irq(device->pwrctrl.interrupt_num);
++	/* Steer Adreno GPU IRQ onto dedicated Silver CPU3 (isolating CPU0/1/2/3) */
++	if (cpu_online(3))
++		irq_set_affinity_hint(device->pwrctrl.interrupt_num, cpumask_of(3));
+ 
+ 	KGSL_DRV_INFO(device,
+ 		"dev_id %d regs phys 0x%08lx size 0x%08x\n",
+@@ -5288,7 +5292,7 @@ static int __init kgsl_core_init(void)
+ 	INIT_LIST_HEAD(&kgsl_driver.pagetable_list);
+ 
+ 	kgsl_driver.workqueue = alloc_workqueue("kgsl-workqueue",
+-		WQ_UNBOUND | WQ_MEM_RECLAIM | WQ_SYSFS, 0);
++		WQ_UNBOUND | WQ_MEM_RECLAIM | WQ_HIGHPRI | WQ_SYSFS, 0);
+ 
+ 	if (!kgsl_driver.workqueue) {
+ 		pr_err("kgsl: Failed to allocate kgsl workqueue\n");
+diff --git a/drivers/gpu/msm/kgsl_compat.c b/drivers/gpu/msm/kgsl_compat.c
+index 1c89ed5..486c7b2 100644
+--- a/drivers/gpu/msm/kgsl_compat.c
++++ b/drivers/gpu/msm/kgsl_compat.c
+@@ -372,8 +372,13 @@ long kgsl_compat_ioctl(struct file *filep, unsigned int cmd, unsigned long arg)
+ {
+ 	struct kgsl_device_private *dev_priv = filep->private_data;
+ 	struct kgsl_device *device = dev_priv->device;
++	long ret;
+ 
+-	long ret = kgsl_ioctl_helper(filep, cmd, arg, kgsl_compat_ioctl_funcs,
++	if (unlikely(dev_priv->process_priv &&
++		     pid_nr(dev_priv->process_priv->pid) != task_tgid_nr(current)))
++		return -EPERM;
++
++	ret = kgsl_ioctl_helper(filep, cmd, arg, kgsl_compat_ioctl_funcs,
+ 		ARRAY_SIZE(kgsl_compat_ioctl_funcs));
+ 
+ 	/*
+diff --git a/drivers/gpu/msm/kgsl_ioctl.c b/drivers/gpu/msm/kgsl_ioctl.c
+index 9b02e19..1acb31e 100644
+--- a/drivers/gpu/msm/kgsl_ioctl.c
++++ b/drivers/gpu/msm/kgsl_ioctl.c
+@@ -170,6 +170,10 @@ long kgsl_ioctl(struct file *filep, unsigned int cmd, unsigned long arg)
+ 	struct kgsl_device *device = dev_priv->device;
+ 	long ret;
+ 
++	if (unlikely(dev_priv->process_priv &&
++		     pid_nr(dev_priv->process_priv->pid) != task_tgid_nr(current)))
++		return -EPERM;
++
+ 	ret = kgsl_ioctl_helper(filep, cmd, arg, kgsl_ioctl_funcs,
+ 		ARRAY_SIZE(kgsl_ioctl_funcs));
+ 

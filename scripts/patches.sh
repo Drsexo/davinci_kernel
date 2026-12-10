@@ -64,6 +64,34 @@ apply_patches "$SSR_PATCH2"
 apply_patches "$SSR_PATCH3"
 apply_patches "$SSR_PATCH4"
 
+# Scheduler, memory and GPU feature ports (minato-k20 donor, per-ROM verified)
+echo "-- Applying BORE scheduler patch..."
+apply_patches "scripts/goodies/patches/bore/$ROM_IMPORT.patch"
+
+if [ "$ROM_IMPORT" != "pixelos" ] && [ "$ROM_IMPORT" != "derpfest" ]; then
+    # PixelOS and DerpFest already ship their own MGLRU backport
+    echo "-- Applying MGLRU patch..."
+    apply_patches "scripts/goodies/patches/mglru/$ROM_IMPORT.patch"
+fi
+
+echo "-- Applying zstd 1.5.7 upgrade patch..."
+apply_patches "scripts/goodies/patches/zstd/$ROM_IMPORT.patch"
+
+if [ "$ROM_IMPORT" != "pixelos" ]; then
+    # PixelOS keeps its own zram dedup rework, multi-comp is skipped there
+    echo "-- Applying ZRAM multi-comp patch..."
+    apply_patches "scripts/goodies/patches/zram/$ROM_IMPORT.patch"
+fi
+
+echo "-- Applying schedutil iowait boost cap patch..."
+apply_patches "scripts/goodies/patches/schedutil/$ROM_IMPORT.patch"
+
+echo "-- Applying kgsl high-prio workqueue and CVE-2021-1905 patch..."
+apply_patches "scripts/goodies/patches/kgsl/$ROM_IMPORT.patch"
+
+echo "-- Applying Boeffla wakelock blocker patch..."
+apply_patches "scripts/goodies/patches/boeffla/boeffla.patch"
+
 # Common configs for 4.14
 echo "-- Tuning default configs..."
 echo "CONFIG_LTO_CLANG=y" >> $MAIN_DEFCONFIG
@@ -88,6 +116,19 @@ echo "CONFIG_DEFAULT_BBR3=y" >> $MAIN_DEFCONFIG
 # CAKE qdisc
 echo "CONFIG_NET_SCH_CAKE=y" >> $MAIN_DEFCONFIG
 
+# Scheduler and memory features
+echo "CONFIG_SCHED_BORE=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_LRU_GEN=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_LRU_GEN_ENABLED=y" >> $MAIN_DEFCONFIG
+if [ "$ROM_IMPORT" != "pixelos" ]; then
+    echo "CONFIG_ZRAM_MULTI_COMP=y" >> $MAIN_DEFCONFIG
+    echo "CONFIG_CRYPTO_ZSTD=y" >> $MAIN_DEFCONFIG
+    echo "CONFIG_CRYPTO_LZ4HC=y" >> $MAIN_DEFCONFIG
+fi
+echo "CONFIG_RCU_BOOST=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_NETFILTER_XT_TARGET_HL=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_USB_CONFIGFS_F_HID=y" >> $MAIN_DEFCONFIG
+
 # Skip dead congestion-control modules
 echo "CONFIG_TCP_CONG_BIC=n" >> $MAIN_DEFCONFIG
 echo "CONFIG_TCP_CONG_HTCP=n" >> $MAIN_DEFCONFIG
@@ -98,7 +139,7 @@ echo "CONFIG_CHECKPOINT_RESTORE=y" >> $MAIN_DEFCONFIG
 
 # CPU tuning
 echo "-- Applying CPU tuning..."
-sed -i '$ a\KBUILD_CFLAGS += -mcpu=cortex-a76+crc+crypto -mtune=cortex-a76 -march=armv8.2-a+crc+crypto' Makefile
+sed -i '$ a\KBUILD_CFLAGS += -mcpu=cortex-a76.cortex-a55+crc+crypto -mtune=cortex-a76 -march=armv8.2-a+crc+crypto' Makefile
 
 # F2FS IO timeout
 echo "-- Fixing F2FS IO timeout..."
