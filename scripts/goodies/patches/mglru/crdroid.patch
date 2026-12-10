@@ -1871,7 +1871,26 @@ index 3b64e59..57be243 100644
  		__count_vm_event(PGROTATED);
  	}
  
-@@ -593,10 +636,7 @@ static void lru_lazyfree_fn(struct page *page, struct lruvec *lruvec,
+@@ -574,16 +617,15 @@ static void lru_deactivate_fn(struct page *page, struct lruvec *lruvec,
+ static void lru_deactivate_fn(struct page *page, struct lruvec *lruvec,
+ 			    void *arg)
+ {
+ 	if (PageLRU(page) && PageActive(page) && !PageUnevictable(page)) {
+ 		int file = page_is_file_cache(page);
+-		int lru = page_lru_base_type(page);
+ 
+-		del_page_from_lru_list(page, lruvec, lru + LRU_ACTIVE);
++		del_page_from_lru_list(page, lruvec);
+ 		ClearPageActive(page);
+ 		ClearPageReferenced(page);
+-		add_page_to_lru_list(page, lruvec, lru);
++		add_page_to_lru_list(page, lruvec);
+ 
+ 		__count_vm_events(PGDEACTIVATE, hpage_nr_pages(page));
+ 		update_page_reclaim_stat(lruvec, file, 0);
+ 	}
+ }
+@@ -593,10 +635,7 @@
  {
  	if (PageLRU(page) && PageAnon(page) && PageSwapBacked(page) &&
  	    !PageSwapCache(page) && !PageUnevictable(page)) {
@@ -1883,7 +1902,7 @@ index 3b64e59..57be243 100644
  		ClearPageActive(page);
  		ClearPageReferenced(page);
  		/*
-@@ -605,7 +645,7 @@ static void lru_lazyfree_fn(struct page *page, struct lruvec *lruvec,
+@@ -605,7 +644,7 @@
  		 * pages
  		 */
  		ClearPageSwapBacked(page);
@@ -1892,7 +1911,7 @@ index 3b64e59..57be243 100644
  
  		__count_vm_events(PGLAZYFREE, hpage_nr_pages(page));
  		count_memcg_page_event(page, PGLAZYFREE);
-@@ -844,13 +884,10 @@ void release_pages(struct page **pages, int nr, bool cold)
+@@ -844,13 +883,10 @@
  			}
  
  			lruvec = mem_cgroup_page_lruvec(page, locked_pgdat);
@@ -1908,7 +1927,7 @@ index 3b64e59..57be243 100644
  		__ClearPageWaiters(page);
  
  		list_add(&page->lru, &pages_to_free);
-@@ -904,17 +941,14 @@ void lru_add_page_tail(struct page *page, struct page *page_tail,
+@@ -904,17 +940,14 @@
  		get_page(page_tail);
  		list_add_tail(&page_tail->lru, list);
  	} else {
@@ -1929,7 +1948,7 @@ index 3b64e59..57be243 100644
  	}
  
  	if (!PageUnevictable(page))
-@@ -927,14 +961,13 @@ static void __pagevec_lru_add_fn(struct page *page, struct lruvec *lruvec,
+@@ -927,14 +960,13 @@
  {
  	int file = page_is_file_cache(page);
  	int active = PageActive(page);

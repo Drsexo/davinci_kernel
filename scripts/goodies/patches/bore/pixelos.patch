@@ -277,11 +277,11 @@ index d8c539d..1dcbee6 100644
 -unsigned int sysctl_sched_latency			= 5000000ULL;
 -unsigned int normalized_sysctl_sched_latency		= 5000000ULL;
 +#ifdef CONFIG_SCHED_BORE
-+unsigned int sysctl_sched_latency			= 24000000ULLULL;
-+unsigned int normalized_sysctl_sched_latency			= 24000000ULLULL;
++unsigned int sysctl_sched_latency			= 24000000ULL;
++unsigned int normalized_sysctl_sched_latency			= 24000000ULL;
 +#else
-+unsigned int sysctl_sched_latency			= 5000000ULLULL;
-+unsigned int normalized_sysctl_sched_latency			= 5000000ULLULL;
++unsigned int sysctl_sched_latency			= 5000000ULL;
++unsigned int normalized_sysctl_sched_latency			= 5000000ULL;
 +#endif
  
  /*
@@ -310,11 +310,11 @@ index d8c539d..1dcbee6 100644
 -unsigned int sysctl_sched_min_granularity		= 2500000ULL;
 -unsigned int normalized_sysctl_sched_min_granularity	= 2500000ULL;
 +#ifdef CONFIG_SCHED_BORE
-+unsigned int sysctl_sched_min_granularity	= 3000000ULLULL;
-+unsigned int normalized_sysctl_sched_min_granularity	= 3000000ULLULL;
++unsigned int sysctl_sched_min_granularity	= 3000000ULL;
++unsigned int normalized_sysctl_sched_min_granularity	= 3000000ULL;
 +#else
-+unsigned int sysctl_sched_min_granularity	= 2500000ULLULL;
-+unsigned int normalized_sysctl_sched_min_granularity	= 2500000ULLULL;
++unsigned int sysctl_sched_min_granularity	= 2500000ULL;
++unsigned int normalized_sysctl_sched_min_granularity	= 2500000ULL;
 +#endif
  
  /*
@@ -330,11 +330,11 @@ index d8c539d..1dcbee6 100644
 -unsigned int sysctl_sched_wakeup_granularity		= 5000000UL;
 -unsigned int normalized_sysctl_sched_wakeup_granularity	= 5000000UL;
 +#ifdef CONFIG_SCHED_BORE
-+unsigned int sysctl_sched_wakeup_granularity	= 4000000ULUL;
-+unsigned int normalized_sysctl_sched_wakeup_granularity	= 4000000ULUL;
++unsigned int sysctl_sched_wakeup_granularity	= 4000000UL;
++unsigned int normalized_sysctl_sched_wakeup_granularity	= 4000000UL;
 +#else
-+unsigned int sysctl_sched_wakeup_granularity	= 5000000ULUL;
-+unsigned int normalized_sysctl_sched_wakeup_granularity	= 5000000ULUL;
++unsigned int sysctl_sched_wakeup_granularity	= 5000000UL;
++unsigned int normalized_sysctl_sched_wakeup_granularity	= 5000000UL;
 +#endif
  
  const_debug unsigned int sysctl_sched_migration_cost	= 1000000UL;
