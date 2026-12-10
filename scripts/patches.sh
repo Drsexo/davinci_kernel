@@ -74,15 +74,6 @@ if [ "$ROM_IMPORT" != "pixelos" ] && [ "$ROM_IMPORT" != "derpfest" ]; then
     apply_patches "scripts/goodies/patches/mglru/$ROM_IMPORT.patch"
 fi
 
-echo "-- Applying zstd 1.5.7 upgrade patch..."
-apply_patches "scripts/goodies/patches/zstd/$ROM_IMPORT.patch"
-
-if [ "$ROM_IMPORT" != "pixelos" ]; then
-    # PixelOS keeps its own zram dedup rework, multi-comp is skipped there
-    echo "-- Applying ZRAM multi-comp patch..."
-    apply_patches "scripts/goodies/patches/zram/$ROM_IMPORT.patch"
-fi
-
 echo "-- Applying schedutil iowait boost cap patch..."
 apply_patches "scripts/goodies/patches/schedutil/$ROM_IMPORT.patch"
 
@@ -104,7 +95,6 @@ echo "CONFIG_KALLSYMS_ALL=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_F2FS_FS_COMPRESSION=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_F2FS_FS_LZ4=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_F2FS_FS_LZO=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_F2FS_FS_ZSTD=y" >> $MAIN_DEFCONFIG
 
 # Congestion control
 echo "CONFIG_TCP_CONG_ADVANCED=y" >> $MAIN_DEFCONFIG
@@ -120,11 +110,6 @@ echo "CONFIG_NET_SCH_CAKE=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_SCHED_BORE=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_LRU_GEN=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_LRU_GEN_ENABLED=y" >> $MAIN_DEFCONFIG
-if [ "$ROM_IMPORT" != "pixelos" ]; then
-    echo "CONFIG_ZRAM_MULTI_COMP=y" >> $MAIN_DEFCONFIG
-    echo "CONFIG_CRYPTO_ZSTD=y" >> $MAIN_DEFCONFIG
-    echo "CONFIG_CRYPTO_LZ4HC=y" >> $MAIN_DEFCONFIG
-fi
 echo "CONFIG_RCU_BOOST=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_NETFILTER_XT_TARGET_HL=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_USB_CONFIGFS_F_HID=y" >> $MAIN_DEFCONFIG
