@@ -64,6 +64,25 @@ apply_patches "$SSR_PATCH2"
 apply_patches "$SSR_PATCH3"
 apply_patches "$SSR_PATCH4"
 
+# Scheduler, memory and GPU feature ports
+echo "-- Applying BORE scheduler patch..."
+apply_patches "scripts/goodies/patches/bore/$ROM_IMPORT.patch"
+
+if [ "$ROM_IMPORT" != "pixelos" ] && [ "$ROM_IMPORT" != "derpfest" ]; then
+    # PixelOS and DerpFest already ship their own MGLRU backport
+    echo "-- Applying MGLRU patch..."
+    apply_patches "scripts/goodies/patches/mglru/$ROM_IMPORT.patch"
+fi
+
+echo "-- Applying schedutil iowait boost cap patch..."
+apply_patches "scripts/goodies/patches/schedutil/$ROM_IMPORT.patch"
+
+echo "-- Applying kgsl high-prio workqueue and CVE-2021-1905 patch..."
+apply_patches "scripts/goodies/patches/kgsl/$ROM_IMPORT.patch"
+
+echo "-- Applying Boeffla wakelock blocker patch..."
+apply_patches "scripts/goodies/patches/boeffla/boeffla.patch"
+
 # Common configs for 4.14
 echo "-- Tuning default configs..."
 echo "CONFIG_LTO_CLANG=y" >> $MAIN_DEFCONFIG
@@ -76,7 +95,6 @@ echo "CONFIG_KALLSYMS_ALL=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_F2FS_FS_COMPRESSION=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_F2FS_FS_LZ4=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_F2FS_FS_LZO=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_F2FS_FS_ZSTD=y" >> $MAIN_DEFCONFIG
 
 # Congestion control
 echo "CONFIG_TCP_CONG_ADVANCED=y" >> $MAIN_DEFCONFIG
@@ -87,6 +105,14 @@ echo "CONFIG_DEFAULT_BBR3=y" >> $MAIN_DEFCONFIG
 
 # CAKE qdisc
 echo "CONFIG_NET_SCH_CAKE=y" >> $MAIN_DEFCONFIG
+
+# Scheduler and memory features
+echo "CONFIG_SCHED_BORE=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_LRU_GEN=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_LRU_GEN_ENABLED=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_RCU_BOOST=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_NETFILTER_XT_TARGET_HL=y" >> $MAIN_DEFCONFIG
+echo "CONFIG_USB_CONFIGFS_F_HID=y" >> $MAIN_DEFCONFIG
 
 # Skip dead congestion-control modules
 echo "CONFIG_TCP_CONG_BIC=n" >> $MAIN_DEFCONFIG
