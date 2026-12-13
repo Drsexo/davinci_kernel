@@ -48,3 +48,12 @@
 
 /scripts/patches/hotdog-lineage.sh
 /scripts/patches/guacamole-lineage.sh
+
+/scripts/gki/a52sxq-612.sh
+/scripts/external/ak3-ksu-modules.sh
+/scripts/external/ksu-bpf-kver-sm7325/module.prop
+/scripts/external/ksu-bpf-kver-sm7325/post-fs-data.sh
+/scripts/gki/toolchain.env
+/scripts/goodies/kernelsu-gki.sh
+/scripts/patches/a52sxq-lineage612-erofs.sh
+/scripts/patches/a52sxq-lineage612.sh
