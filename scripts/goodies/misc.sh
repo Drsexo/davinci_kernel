@@ -101,3 +101,7 @@ sed -i 's/pr_err("overlayfs: upperdir is in-use/pr_debug_once("overlayfs: upperd
 sed -i 's/pr_warn("overlayfs: upperdir is in-use/pr_debug_once("overlayfs: upperdir is in-use/' fs/overlayfs/super.c
 sed -i 's/pr_err("overlayfs: workdir is in-use/pr_debug_once("overlayfs: workdir is in-use/' fs/overlayfs/super.c
 sed -i 's/pr_warn("overlayfs: workdir is in-use/pr_debug_once("overlayfs: workdir is in-use/' fs/overlayfs/super.c
+
+# Trim compiler/linker details from /proc/version
+echo "-- Trimming compiler/linker details from /proc/version..."
+sed -i "s|sed 's/\[\[:space:\]\]\*\$//')|sed 's/[[:space:]]*\$//;s/ ([^()]*)//g')|g" scripts/mkcompile_h
