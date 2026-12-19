@@ -74,6 +74,16 @@ if [ "$ROM_IMPORT" != "pixelos" ] && [ "$ROM_IMPORT" != "derpfest" ]; then
     apply_patches "scripts/goodies/patches/mglru/$ROM_IMPORT.patch"
 fi
 
+# zram swap-in race fix (CVE-2024-26759 backport)
+if [ "$ROM_IMPORT" = "pixelos" ]; then
+    apply_patches "scripts/goodies/patches/mm/swapin-race-pixelos.patch"
+else
+    apply_patches "scripts/goodies/patches/mm/swapin-race.patch"
+fi
+
+# zram stays synchronous with a backing device (Android idle writeback)
+apply_patches "scripts/goodies/patches/mm/zram-wb-sync.patch"
+
 echo "-- Applying schedutil iowait boost cap patch..."
 apply_patches "scripts/goodies/patches/schedutil/$ROM_IMPORT.patch"
 
