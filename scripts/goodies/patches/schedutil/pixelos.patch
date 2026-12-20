@@ -22,7 +22,7 @@ index 1aa6731..b0986e8 100644
 +		 * 1497600 / 1555200 as on the other ROMs. */
 +		sg_cpu->iowait_boost_max =
 +			min_t(unsigned int, policy->cpuinfo.max_freq,
-+		 *     1497600U * 4 / 5);
++			       1497600U * 4 / 5);
  	}
  
  	for_each_cpu(cpu, policy->cpus) {

@@ -505,8 +505,16 @@ ds_backports_414() {
     fi
 
     ds_log "applying the 4.14 systemd backport series..."
+    if ds_src_has kernel/fork.c 'pidfd_pid\(const struct file'; then
+        ds_log "4.14: waitid(P_PIDFD): fork.c already defines pidfd_pid, skipping."
+        DS_PATCH_SKIPPED=$((DS_PATCH_SKIPPED + 1))
+    else
+        ds_backport_patch \
+            "kernel-4.14-series/0001-pidfd-add-P_PIDFD-to-waitid.patch" \
+            "4.14: waitid(P_PIDFD)" "waitid_P_PIDFD"
+    fi
+
     ds_backport_list \
-        "kernel-4.14-series/0001-pidfd-add-P_PIDFD-to-waitid.patch|4.14: waitid(P_PIDFD)|waitid_P_PIDFD" \
         "kernel-4.14-series/0002-fork-don-t-check-parent_tidptr-with-CLONE_PIDFD.patch|4.14: parent_tidptr fix|" \
         "kernel-4.14-series/0003-net-introduce-SO_BINDTOIFINDEX-sockopt.patch|4.14: SO_BINDTOIFINDEX|SO_BINDTOIFINDEX" \
         "kernel-4.14-series/0004-statx-add-mount-ID.patch|4.14: statx mount ID|STATX_MNT_ID" \

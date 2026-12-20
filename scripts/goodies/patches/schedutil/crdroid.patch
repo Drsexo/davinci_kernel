@@ -21,7 +21,7 @@ index ca3d6f4..dfa1f80 100644
 +		 * adds 25%, so clamp to 4/5 of the target. */
 +		sg_cpu->iowait_boost_max =
 +			min_t(unsigned int, policy->cpuinfo.max_freq,
-+		 *     1497600U * 4 / 5);
++			       1497600U * 4 / 5);
  	}
  
  	for_each_cpu(cpu, policy->cpus) {
