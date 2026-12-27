@@ -1,0 +1,35 @@
+Subject: [PATCH] mm: reset MGLRU min_ttl to the upstream default
+
+The PixelOS tree ships its MGLRU backport with a 5 s working-set
+protection (lru_gen_min_ttl = 5 * HZ). Upstream and Google's own
+common kernels (5.15, 6.1, android15-6.6) default to 0, and the
+DerpFest tree for the same device runs the same backport with 0 and
+no such reports.
+
+On a 4 GB zram-only device without PSI, a 5 s protection window
+means reclaim cannot age the youngest generation during launch
+bursts, so app starts and boot can stall for seconds until the
+min_ttl path gives up and calls the OOM killer - matching the
+PixelOS-only reports of apps stuck on their splash screen and boot
+stuck at the logo until a warm reboot.
+
+Reset the default to 0 (upstream parity). The knob stays available
+at /sys/kernel/mm/lru_gen/min_ttl_ms for anyone who wants the
+protection back.
+
+---
+ mm/vmscan.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -3837,7 +3837,7 @@
+ }
+ 
+ /* to protect the working set of the last N jiffies */
+-static unsigned long lru_gen_min_ttl __read_mostly = 5 * HZ; // 5000ms
++static unsigned long lru_gen_min_ttl __read_mostly;
+ static int lru_gen_min_ttl_unsatisfied;
+ 
+ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)

@@ -74,6 +74,11 @@ if [ "$ROM_IMPORT" != "pixelos" ] && [ "$ROM_IMPORT" != "derpfest" ]; then
     apply_patches "scripts/goodies/patches/mglru/$ROM_IMPORT.patch"
 fi
 
+if [ "$ROM_IMPORT" = "pixelos" ]; then
+    echo "-- Resetting MGLRU min_ttl to the upstream default..."
+    apply_patches "scripts/goodies/patches/mglru/pixelos-min-ttl.patch"
+fi
+
 # zram swap-in race fix (CVE-2024-26759 backport)
 if [ "$ROM_IMPORT" = "pixelos" ]; then
     apply_patches "scripts/goodies/patches/mm/swapin-race-pixelos.patch"
@@ -118,8 +123,10 @@ echo "CONFIG_NET_SCH_CAKE=y" >> $MAIN_DEFCONFIG
 
 # Scheduler and memory features
 echo "CONFIG_SCHED_BORE=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_LRU_GEN=y" >> $MAIN_DEFCONFIG
-echo "CONFIG_LRU_GEN_ENABLED=y" >> $MAIN_DEFCONFIG
+if [ "$ROM_IMPORT" != "pixelos" ] && [ "$ROM_IMPORT" != "derpfest" ]; then
+    echo "CONFIG_LRU_GEN=y" >> $MAIN_DEFCONFIG
+    echo "CONFIG_LRU_GEN_ENABLED=y" >> $MAIN_DEFCONFIG
+fi
 echo "CONFIG_RCU_BOOST=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_NETFILTER_XT_TARGET_HL=y" >> $MAIN_DEFCONFIG
 echo "CONFIG_USB_CONFIGFS_F_HID=y" >> $MAIN_DEFCONFIG
