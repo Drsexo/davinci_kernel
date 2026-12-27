@@ -165,3 +165,26 @@ unstatic "security/selinux/ss/services.c" "void security_dump_masked_av"
 unstatic "security/selinux/ss/services.c" "void context_struct_compute_av"
 unstatic "security/selinux/hooks.c" "struct security_operations selinux_ops"
 unstatic "security/selinux/hooks.c" "int inode_doinit_with_dentry"
+
+# Apply Lineage Hide after the SELinux symbols are unstatic'd
+echo "-- KernelSU: Applying Lineage Hide..."
+LINEAGE_HIDE_RAW="https://raw.githubusercontent.com/3515615107/Lineage_Hide/refs/heads/main/patchs"
+lineage_hide_dir=$(mktemp -d) || { echo "-- Fatal: could not create temp dir for Lineage Hide!"; exit 1; }
+for script in add_sus_lineage_hide.sh selinux_hide_expand.sh; do
+    if ! curl -fsSL --retry 3 "$LINEAGE_HIDE_RAW/$script" -o "$lineage_hide_dir/$script"; then
+        echo "-- Fatal: could not download Lineage Hide $script!"
+        rm -rf "$lineage_hide_dir"
+        exit 1
+    fi
+done
+if ! bash "$lineage_hide_dir/add_sus_lineage_hide.sh" "$PWD"; then
+    echo "-- Fatal: Lineage Hide procfs patcher failed!"
+    rm -rf "$lineage_hide_dir"
+    exit 1
+fi
+if ! bash "$lineage_hide_dir/selinux_hide_expand.sh" "$PWD"; then
+    echo "-- Fatal: Lineage Hide SELinux patcher failed!"
+    rm -rf "$lineage_hide_dir"
+    exit 1
+fi
+rm -rf "$lineage_hide_dir"
