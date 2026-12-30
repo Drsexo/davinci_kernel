@@ -1,5 +1,5 @@
 #!/bin/bash
-echo "Nebula build script 2.0 - by drsexo"
+echo "Nebula build script 2.1 - by drsexo"
 
 # Validate input arguments
 echo "- Validating input arguments..."
@@ -15,6 +15,30 @@ fi
 echo "- Exporting input arguments..."
 export ROM_IMPORT="$1"
 export DEVICE_IMPORT="$2"
+
+# Load the kernel source config (kernels/<rom>.conf)
+echo "- Loading kernel source config: kernels/$ROM_IMPORT.conf..."
+if [ ! -f "kernels/$ROM_IMPORT.conf" ]; then
+    echo ""
+    echo "-- Fatal: no kernel source config for '$ROM_IMPORT' (kernels/$ROM_IMPORT.conf not found)"
+    echo "-- Available kernels: $(find kernels -name '*.conf' 2>/dev/null | sed 's|^kernels/||; s|\.conf$||' | sort | tr '\n' ' ')"
+    echo ""
+    exit 1
+fi
+source "kernels/$ROM_IMPORT.conf"
+
+if [ "$ENABLED" != "true" ]; then
+    echo ""
+    echo "-- '$ROM_IMPORT' is paused (ENABLED=false in kernels/$ROM_IMPORT.conf), skipping."
+    echo "-- Nothing was patched or compiled."
+    echo ""
+    exit 0
+fi
+
+# Export the kernel source settings for the sourced scripts
+export KERNEL_VERSION
+export MAIN_DEFCONFIG ACTUAL_MAIN_DEFCONFIG COMMON_DEFCONFIG DEVICE_DEFCONFIG FEATURE_DEFCONFIG
+export ROM_DISPLAY
 
 # Setup Environment
 chmod +x scripts/env.sh

@@ -5,30 +5,7 @@ echo "- Setting up build environment..."
 echo "-- Exporting device settings..."
 export KBUILD_BUILD_USER=drsexo-compile
 export KBUILD_BUILD_HOST=drsexo
-# ROM-specific kernel name
-case "$ROM_IMPORT" in
-    lineageos)  ROM_DISPLAY="LineageOS" ;;
-    pixelos)    ROM_DISPLAY="PixelOS" ;;
-    derpfest)   ROM_DISPLAY="DerpFest" ;;
-    crdroid)    ROM_DISPLAY="crDroid" ;;
-    *)          ROM_DISPLAY="$ROM_IMPORT" ;;
-esac
 export KERNEL_NAME="-Nebula_${ROM_DISPLAY}"
-export KERNEL_VERSION="4.14"
-
-# PixelOS ships davinci as one standalone defconfig, no vendor/ fragment to merge
-if [ "$ROM_IMPORT" = "pixelos" ]; then
-    export MAIN_DEFCONFIG="arch/arm64/configs/davinci_defconfig"
-    export ACTUAL_MAIN_DEFCONFIG="davinci_defconfig"
-    export COMMON_DEFCONFIG=""
-    export DEVICE_DEFCONFIG=""
-else
-    export MAIN_DEFCONFIG="arch/arm64/configs/vendor/sdmsteppe-perf_defconfig"
-    export ACTUAL_MAIN_DEFCONFIG="vendor/sdmsteppe-perf_defconfig"
-    export COMMON_DEFCONFIG="vendor/debugfs.config"
-    export DEVICE_DEFCONFIG="vendor/davinci.config"
-fi
-export FEATURE_DEFCONFIG=""
 
 # Clang settings (Neutron Toolchains, latest tag, cached by tag)
 echo "-- Exporting toolchain settings..."

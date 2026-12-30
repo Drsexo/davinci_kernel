@@ -15,10 +15,6 @@ on:
         description: 'Build Derpfest'
         type: boolean
         default: true
-      build_crdroid:
-        description: 'Build crDroid'
-        type: boolean
-        default: true
   schedule:
     - cron: '5 3 * * 0'
 
@@ -31,25 +27,61 @@ jobs:
     outputs:
       roms: ${{ steps.set.outputs.roms }}
     steps:
+      - uses: actions/checkout@v7
+
       - id: set
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             BUILD_LINEAGEOS="${{ inputs.build_lineageos }}"
             BUILD_PIXELOS="${{ inputs.build_pixelos }}"
             BUILD_DERPFEST="${{ inputs.build_derpfest }}"
-            BUILD_CRDROID="${{ inputs.build_crdroid }}"
           else
             BUILD_LINEAGEOS="true"
             BUILD_PIXELOS="true"
             BUILD_DERPFEST="true"
-            BUILD_CRDROID="true"
           fi
 
           ROMS="[]"
-          [ "$BUILD_LINEAGEOS" = "true" ] && ROMS=$(echo "$ROMS" | jq -c '. + [{"rom":"lineageos","repo":"LineageOS/android_kernel_xiaomi_sm6150","display":"LineageOS"}]')
-          [ "$BUILD_PIXELOS" = "true" ] && ROMS=$(echo "$ROMS" | jq -c '. + [{"rom":"pixelos","repo":"PixelOS-Devices/android_kernel_xiaomi_sm6150","display":"PixelOS"}]')
-          [ "$BUILD_DERPFEST" = "true" ] && ROMS=$(echo "$ROMS" | jq -c '. + [{"rom":"derpfest","repo":"DerpFest-Devices/kernel_xiaomi_sm6150","display":"Derpfest"}]')
-          [ "$BUILD_CRDROID" = "true" ] && ROMS=$(echo "$ROMS" | jq -c '. + [{"rom":"crdroid","repo":"crdroidandroid/android_kernel_xiaomi_sm6150","display":"crDroid"}]')
+          for entry in "lineageos:$BUILD_LINEAGEOS" "pixelos:$BUILD_PIXELOS" "derpfest:$BUILD_DERPFEST"; do
+            rom="${entry%%:*}"
+            flag="${entry#*:}"
+            [ "$flag" = "true" ] || continue
+
+            conf="kernels/${rom}.conf"
+            [ -f "$conf" ] || { echo "Fatal: $conf not found"; exit 1; }
+
+            ENABLED=""
+            ROM_DISPLAY=""
+            ZIP_DISPLAY=""
+            KERNEL_REPO=""
+            KERNEL_BRANCH=""
+            # shellcheck disable=SC1090
+            source "$conf"
+
+            if [ "$ENABLED" != "true" ]; then
+              echo "-- $rom is paused (ENABLED=false in $conf), skipping"
+              continue
+            fi
+            if [ -z "$KERNEL_REPO" ]; then
+              echo "Fatal: KERNEL_REPO is not set in $conf"
+              exit 1
+            fi
+
+            if [ -n "$KERNEL_BRANCH" ]; then
+              BRANCH="$KERNEL_BRANCH"
+            else
+              BRANCH=$(git ls-remote --symref "$KERNEL_REPO" HEAD \
+                | awk '/^ref:/{sub("refs/heads/","",$2); print $2}')
+              if [ -z "$BRANCH" ]; then
+                echo "Fatal: could not resolve default branch for $KERNEL_REPO"
+                exit 1
+              fi
+            fi
+            echo "-- $rom: $KERNEL_REPO @ $BRANCH $([ -n "$KERNEL_BRANCH" ] && echo '(pinned branch)' || echo '(default branch)')"
+
+            ROMS=$(echo "$ROMS" | jq -c --arg rom "$rom" --arg repo "$KERNEL_REPO" --arg branch "$BRANCH" --arg display "$ZIP_DISPLAY" \
+              '. + [{"rom":$rom,"repo":$repo,"branch":$branch,"display":$display}]')
+          done
 
           if [ "$ROMS" = "[]" ]; then
             echo "Fatal: no ROM selected"
@@ -96,28 +128,19 @@ jobs:
           restore-keys: |
             ccache-davinci-${{ matrix.rom }}-
 
-      - name: Resolve ROM branch
-        run: |
-          BRANCH=$(git ls-remote --symref https://github.com/${{ matrix.repo }}.git HEAD \
-            | awk '/^ref:/{sub("refs/heads/","",$2); print $2}')
-          if [ -z "$BRANCH" ]; then
-            echo "Fatal: could not resolve default branch for ${{ matrix.repo }}"
-            exit 1
-          fi
-          echo "Resolved branch: $BRANCH"
-          echo "ROM_BRANCH=$BRANCH" >> $GITHUB_ENV
-
       - name: Preparing kernel sources
         run: |
           if [ -d "$PWD/android_kernel_xiaomi_sm6150" ]; then
             rm -rf android_kernel_xiaomi_sm6150
           fi
-          echo "Cloning kernel sources..."
-          git clone https://github.com/${{ matrix.repo }}.git -b "$ROM_BRANCH" --depth=1 android_kernel_xiaomi_sm6150
+          echo "Cloning kernel sources (${{ matrix.repo }} @ ${{ matrix.branch }})..."
+          git clone ${{ matrix.repo }} -b "${{ matrix.branch }}" --depth=1 android_kernel_xiaomi_sm6150
           echo "Copying buildscript..."
           cp build.sh android_kernel_xiaomi_sm6150/
           cp -r scripts android_kernel_xiaomi_sm6150/
+          cp -r kernels android_kernel_xiaomi_sm6150/
           chmod +x ./android_kernel_xiaomi_sm6150/build.sh
+          echo "ROM_BRANCH=${{ matrix.branch }}" >> $GITHUB_ENV
 
       - name: Fetch latest Neutron clang tag
         id: neutron_tag
@@ -283,18 +306,11 @@ jobs:
           key: nebula-build-derpfest-${{ github.run_id }}
           fail-on-cache-miss: false
 
-      - name: Restore crDroid build
-        uses: actions/cache/restore@v6
-        with:
-          path: /tmp/release_stage_crdroid
-          key: nebula-build-crdroid-${{ github.run_id }}
-          fail-on-cache-miss: false
-
       - name: Assemble combined release
         id: assemble
         run: |
           FOUND=0
-          for rom in lineageos pixelos derpfest crdroid; do
+          for rom in lineageos pixelos derpfest; do
             [ -d "/tmp/release_stage_${rom}" ] && FOUND=1
           done
           if [ "$FOUND" -eq 0 ]; then
@@ -302,7 +318,7 @@ jobs:
             exit 1
           fi
 
-          for rom in lineageos pixelos derpfest crdroid; do
+          for rom in lineageos pixelos derpfest; do
             if [ -f "/tmp/release_stage_${rom}/kernel_version.txt" ]; then
               KERNEL_VERSION=$(cat "/tmp/release_stage_${rom}/kernel_version.txt")
               KSU_NAME=$(cat "/tmp/release_stage_${rom}/ksu_name.txt")
@@ -315,7 +331,7 @@ jobs:
           done
 
           > /tmp/rom_lines.txt
-          for rom in lineageos pixelos derpfest crdroid; do
+          for rom in lineageos pixelos derpfest; do
             if [ -f "/tmp/release_stage_${rom}/rom_version.txt" ]; then
               display=$(cat "/tmp/release_stage_${rom}/display.txt")
               rom_version=$(cat "/tmp/release_stage_${rom}/rom_version.txt")
@@ -380,7 +396,7 @@ jobs:
           CD="${{ steps.assemble.outputs.clang_display }}"
 
           ROM_LINES_HTML=""
-          for rom in lineageos pixelos derpfest crdroid; do
+          for rom in lineageos pixelos derpfest; do
             if [ -f "/tmp/release_stage_${rom}/rom_version.txt" ]; then
               display=$(cat "/tmp/release_stage_${rom}/display.txt")
               rom_version=$(cat "/tmp/release_stage_${rom}/rom_version.txt")
@@ -408,7 +424,7 @@ jobs:
             --form-string 'link_preview_options={"is_disabled":true}' \
             --max-time 30 -w "\nHTTP_STATUS:%{http_code}\n" || true
 
-          for rom in lineageos pixelos derpfest crdroid; do
+          for rom in lineageos pixelos derpfest; do
             zipfile=$(ls /tmp/release_stage_${rom}/*.zip 2>/dev/null | head -1)
             if [ -n "$zipfile" ]; then
               curl -sS -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendDocument" \
